@@ -1,0 +1,11 @@
+# Namespace that holds the test alert and the Alertmanager routing to EDA.
+# AlertmanagerConfig objects are namespace-scoped: the platform Alertmanager only
+# routes alerts carrying namespace="eda-alerts" to the receivers defined here, so the
+# existing cluster alerting is left untouched.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: eda-alerts
+  labels:
+    # Namespaces are included in user workload monitoring by default ("false" would exclude it).
+    openshift.io/user-monitoring: "true"

@@ -1,0 +1,26 @@
+# Fires when eda-demo-app has fewer available pods than it should (e.g. FAIL=true makes it
+# crash-loop), and resolves when it is healthy again. Scaling to 0 on purpose does not fire.
+# The kube_deployment_* metrics come from the platform's kube-state-metrics, so this rule is
+# evaluated by Thanos Ruler (no leaf-prometheus label), which can query them for this namespace.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: eda-demo-app
+  namespace: eda-alerts
+spec:
+  groups:
+    - name: eda-demo-app
+      rules:
+        - alert: EDADemoAppUnavailable
+          expr: |
+            kube_deployment_spec_replicas{namespace="eda-alerts", deployment="eda-demo-app"}
+              >
+            kube_deployment_status_replicas_available{namespace="eda-alerts", deployment="eda-demo-app"}
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Deployment {{ $labels.deployment }} has no available pods
+            description: >-
+              {{ $labels.namespace }}/{{ $labels.deployment }} has fewer available replicas than
+              desired for more than 1 minute.

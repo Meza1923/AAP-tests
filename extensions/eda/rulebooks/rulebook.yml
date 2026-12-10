@@ -1,0 +1,37 @@
+---
+# Reference rulebook for the AAP side (not applied to OpenShift). Put it in the
+# extensions/eda/rulebooks/ folder of a Git project, and attach the Event Stream to the
+# activation: EDA then replaces the webhook source below with the Event Stream.
+# event.payload is the Alertmanager webhook body (status, commonLabels, alerts[], ...).
+- name: OpenShift alerts from Alertmanager
+  hosts: all
+  sources:
+    - ansible.eda.webhook:
+        host: 0.0.0.0
+        port: 5000
+  rules:
+    - name: Demo app unavailable
+      condition: >-
+        event.payload.status == "firing" and
+        event.payload.commonLabels.alertname == "EDADemoAppUnavailable"
+      action:
+        debug:
+          msg: "FIRING {{ event.payload.commonLabels.alertname }}: {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment }}"
+      # To remediate instead, launch a job template that sets FAIL=false on the deployment
+      # (e.g. kubernetes.core.k8s with an OpenShift credential):
+      # action:
+      #   run_job_template:
+      #     name: "Fix eda-demo-app"
+      #     organization: Default
+      #     job_args:
+      #       extra_vars:
+      #         namespace: "{{ event.payload.commonLabels.namespace }}"
+      #         deployment: "{{ event.payload.commonLabels.deployment }}"
+
+    - name: Demo app recovered
+      condition: >-
+        event.payload.status == "resolved" and
+        event.payload.commonLabels.alertname == "EDADemoAppUnavailable"
+      action:
+        debug:
+          msg: "RESOLVED {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment }}"

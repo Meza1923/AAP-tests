@@ -1,0 +1,16 @@
+# WARNING: this ConfigMap replaces the WHOLE monitoring config. Merge these keys into the
+# existing one (oc -n openshift-monitoring edit cm cluster-monitoring-config) if it already
+# holds other settings. It is also defined in gitops/Monitoring-WorkShop/monitoring/configmap.yaml:
+# update it there too, or Argo CD will revert this change.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    # Evaluate PrometheusRules created in user namespaces (eda-alerts).
+    enableUserWorkload: true
+    alertmanagerMain:
+      # Let the platform Alertmanager load AlertmanagerConfig objects from user namespaces.
+      enableUserAlertmanagerConfig: true
