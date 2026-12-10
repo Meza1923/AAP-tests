@@ -7,3 +7,4 @@ resources:
   - 03-alertmanagerconfig.yaml
   - 04-demo-app.yaml
   - 05-prometheusrule.yaml
+  - 06-remediation-rbac.yaml

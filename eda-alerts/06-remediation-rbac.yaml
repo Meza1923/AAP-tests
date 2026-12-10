@@ -1,0 +1,43 @@
+# Identity the AAP remediation job uses to fix eda-demo-app: a ServiceAccount that can
+# only read and patch Deployments in eda-alerts, plus a long-lived token for it.
+# Put the token in an AAP credential of type "OpenShift or Kubernetes API Bearer Token":
+#   oc -n eda-alerts get secret eda-remediation-token -o jsonpath='{.data.token}' | base64 -d
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eda-remediation
+  namespace: eda-alerts
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eda-remediation
+  namespace: eda-alerts
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eda-remediation
+  namespace: eda-alerts
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eda-remediation
+subjects:
+  - kind: ServiceAccount
+    name: eda-remediation
+    namespace: eda-alerts
+---
+# Kubernetes fills in "token" and "ca.crt" for the ServiceAccount above.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: eda-remediation-token
+  namespace: eda-alerts
+  annotations:
+    kubernetes.io/service-account.name: eda-remediation
+type: kubernetes.io/service-account-token

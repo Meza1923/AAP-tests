@@ -1,0 +1,73 @@
+---
+# Remediation for the EDADemoAppUnavailable alert: sets FAIL=false on the demo app and waits
+# until it is available again. Launched by the rulebook (extensions/eda/rulebooks/rulebook.yml)
+# through the "Fix eda-demo-app" job template, which passes namespace and deployment from the alert.
+#
+# Job template: this playbook, inventory with localhost (or any; it runs locally),
+# credential of type "OpenShift or Kubernetes API Bearer Token" (eda-remediation token, see
+# eda-alerts/06-remediation-rbac.yaml), and "Prompt on launch" checked for Extra variables,
+# otherwise the controller ignores the variables EDA sends.
+- name: Fix eda-demo-app
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    namespace: eda-alerts
+    deployment: eda-demo-app
+    # The variables come from the alert payload: only remediate what this playbook is meant for.
+    allowed_targets:
+      - eda-alerts/eda-demo-app
+    container_name: app
+    wait_timeout_seconds: 180
+  tasks:
+    - name: Refuse targets this playbook does not handle
+      ansible.builtin.assert:
+        that: (namespace ~ '/' ~ deployment) in allowed_targets
+        fail_msg: "{{ namespace }}/{{ deployment }} is not in allowed_targets: nothing changed."
+        quiet: true
+
+    - name: Show what triggered the job
+      ansible.builtin.debug:
+        msg: >-
+          Remediating {{ namespace }}/{{ deployment }}
+          (alert: {{ ansible_eda.event.payload.commonLabels.alertname | default('launched by hand') }})
+
+    - name: Set FAIL=false on the app container
+      kubernetes.core.k8s:
+        state: patched
+        kind: Deployment
+        api_version: apps/v1
+        name: "{{ deployment }}"
+        namespace: "{{ namespace }}"
+        merge_type: strategic-merge
+        definition:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: "{{ container_name }}"
+                    env:
+                      - name: FAIL
+                        value: "false"
+      register: patch_result
+
+    - name: Wait until the deployment is available again
+      kubernetes.core.k8s_info:
+        kind: Deployment
+        api_version: apps/v1
+        name: "{{ deployment }}"
+        namespace: "{{ namespace }}"
+        wait: true
+        wait_condition:
+          type: Available
+          status: "True"
+        wait_timeout: "{{ wait_timeout_seconds }}"
+      register: deployment_info
+
+    - name: Report the result
+      ansible.builtin.debug:
+        msg: >-
+          {{ namespace }}/{{ deployment }}
+          {{ 'was patched' if patch_result.changed else 'already had FAIL=false' }};
+          available replicas: {{ deployment_info.resources[0].status.availableReplicas | default(0) }}

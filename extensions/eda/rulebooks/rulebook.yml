@@ -1,7 +1,8 @@
 ---
-# Reference rulebook for the AAP side (not applied to OpenShift). Put it in the
-# extensions/eda/rulebooks/ folder of a Git project, and attach the Event Stream to the
-# activation: EDA then replaces the webhook source below with the Event Stream.
+# Rulebook for the AAP side. Create an EDA project from this repo, and a rulebook activation
+# with this rulebook; attach the Event Stream to the activation (EDA then replaces the webhook
+# source below with it) and a "Red Hat Ansible Automation Platform" credential (needed for
+# run_job_template).
 # event.payload is the Alertmanager webhook body (status, commonLabels, alerts[], ...).
 - name: OpenShift alerts from Alertmanager
   hosts: all
@@ -14,19 +15,25 @@
       condition: >-
         event.payload.status == "firing" and
         event.payload.commonLabels.alertname == "EDADemoAppUnavailable"
-      action:
-        debug:
-          msg: "FIRING {{ event.payload.commonLabels.alertname }}: {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment }}"
-      # To remediate instead, launch a job template that sets FAIL=false on the deployment
-      # (e.g. kubernetes.core.k8s with an OpenShift credential):
-      # action:
-      #   run_job_template:
-      #     name: "Fix eda-demo-app"
-      #     organization: Default
-      #     job_args:
-      #       extra_vars:
-      #         namespace: "{{ event.payload.commonLabels.namespace }}"
-      #         deployment: "{{ event.payload.commonLabels.deployment }}"
+      # Alertmanager re-sends a firing alert every repeatInterval (5m): avoid launching a
+      # second job for the same deployment within 10 minutes.
+      throttle:
+        once_within: 10 minutes
+        group_by_attributes:
+          - event.payload.commonLabels.namespace
+          - event.payload.commonLabels.deployment
+      actions:
+        - debug:
+            msg: >-
+              FIRING {{ event.payload.commonLabels.alertname }}:
+              {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment }}, launching remediation
+        - run_job_template:
+            name: Fix eda-demo-app
+            organization: Default
+            job_args:
+              extra_vars:
+                namespace: "{{ event.payload.commonLabels.namespace }}"
+                deployment: "{{ event.payload.commonLabels.deployment }}"
 
     - name: Demo app recovered
       condition: >-
