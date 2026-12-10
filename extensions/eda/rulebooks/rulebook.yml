@@ -28,8 +28,8 @@
               FIRING {{ event.payload.commonLabels.alertname }}:
               {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment }}, launching remediation
         - run_job_template:
-            name: Fix eda-demo-app
-            organization: Default
+            name: change-deployment-env
+            organization: eda-test
             job_args:
               extra_vars:
                 namespace: "{{ event.payload.commonLabels.namespace }}"
