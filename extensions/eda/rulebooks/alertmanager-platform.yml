@@ -1,0 +1,66 @@
+---
+# Domain rulebook: platform alerts from Alertmanager.
+# One rulebook per domain/team, not per alert. Alerts choose their automation with the
+# eda_action label (set in the PrometheusRule); the activation decides which actions are
+# allowed (vars.approved_actions, see eda-config/activation-platform-vars.yml).
+# Adding automation for a new alert = label the alert + create "remediate-<action>"
+# job template; this rulebook does not change.
+#
+# Activation: this rulebook + the platform Event Stream (it replaces the webhook source)
+# + a "Red Hat Ansible Automation Platform" credential that can execute ONLY the
+# remediate-* job templates of this domain + the variables file above.
+- name: Alertmanager - platform domain
+  hosts: all
+  sources:
+    - ansible.eda.webhook:
+        host: 0.0.0.0
+        port: 5000
+  rules:
+    # 1. The alert names an approved action: launch its job template, once per alert group.
+    - name: Remediate approved action
+      condition: >-
+        event.payload.status == "firing" and
+        event.payload.commonLabels.eda_action is defined and
+        event.payload.commonLabels.eda_action in vars.approved_actions
+      throttle:
+        # Alertmanager re-sends a firing group every repeatInterval: one job per group
+        # (alertname + target) per 15 minutes. The playbook's circuit breaker limits the rest.
+        once_within: 15 minutes
+        group_by_attributes:
+          - event.payload.groupKey
+      actions:
+        - debug:
+            msg: >-
+              REMEDIATE {{ event.payload.commonLabels.alertname }} with
+              remediate-{{ event.payload.commonLabels.eda_action }}
+              on {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment | default('-') }}
+        - run_job_template:
+            name: "remediate-{{ event.payload.commonLabels.eda_action }}"
+            organization: "{{ remediation_organization }}"
+            job_args:
+              # The full event also reaches the job as ansible_eda.event.
+              extra_vars:
+                eda_action: "{{ event.payload.commonLabels.eda_action }}"
+                alertname: "{{ event.payload.commonLabels.alertname }}"
+                namespace: "{{ event.payload.commonLabels.namespace }}"
+                deployment: "{{ event.payload.commonLabels.deployment | default('') }}"
+
+    # 2. Tagged for EDA but the action is not approved on this activation: record, don't act.
+    #    (In production: open/update an incident instead of debug.)
+    - name: Action not approved
+      condition: event.payload.status == "firing"
+      action:
+        debug:
+          msg: >-
+            NOT APPROVED {{ event.payload.commonLabels.alertname }}:
+            eda_action={{ event.payload.commonLabels.eda_action | default('none') }}
+            is not in approved_actions, nothing launched
+
+    # 3. Alert resolved. (In production: close the incident the remediation opened.)
+    - name: Resolved
+      condition: event.payload.status == "resolved"
+      action:
+        debug:
+          msg: >-
+            RESOLVED {{ event.payload.commonLabels.alertname }}
+            on {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.deployment | default('-') }}

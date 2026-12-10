@@ -1,0 +1,76 @@
+# Scenario 3 (storage domain): a pod with a 1Gi PVC you can fill on demand.
+#   fill:  oc -n eda-alerts exec deploy/eda-demo-storage -- dd if=/dev/zero of=/data/cache/big bs=1M count=700
+#   check: oc -n eda-alerts exec deploy/eda-demo-storage -- df -h /data
+# EDA then empties /data/cache (the directory the PVC annotation allows). Fix by hand:
+#   oc -n eda-alerts exec deploy/eda-demo-storage -- rm -f /data/cache/big
+# Anything written outside /data/cache is never deleted: put a file in /data to see the
+# remediation fail its verification and escalate.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: eda-demo-data
+  namespace: eda-alerts
+  labels:
+    # Opt-in: remediate-* playbooks refuse to act on PVCs without this label.
+    eda.remediation/enabled: "true"
+  annotations:
+    # The only directory (relative to the volume root) cleanup-volume may empty.
+    eda.remediation/cleanup-path: cache
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eda-demo-storage
+  namespace: eda-alerts
+  labels:
+    app: eda-demo-storage
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # RWO volume: the old pod must release it first
+  selector:
+    matchLabels:
+      app: eda-demo-storage
+  template:
+    metadata:
+      labels:
+        app: eda-demo-storage
+    spec:
+      containers:
+        - name: app
+          image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              mkdir -p /data/cache
+              echo "ready: /data/cache is disposable"
+              exec sleep infinity
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: eda-demo-data

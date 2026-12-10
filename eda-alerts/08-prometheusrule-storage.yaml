@@ -1,0 +1,29 @@
+# Scenario 3 - EDADemoVolumeFillingUp: the demo PVC is more than 50% full.
+# kubelet_volume_stats_* are platform metrics (kubelet), so Thanos Ruler evaluates this rule.
+# Labelled for the STORAGE domain: Alertmanager sends it to the storage Event Stream, and the
+# storage activation runs remediate-cleanup-volume.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: eda-demo-storage
+  namespace: eda-alerts
+spec:
+  groups:
+    - name: eda-demo-storage
+      rules:
+        - alert: EDADemoVolumeFillingUp
+          expr: |
+            100 * kubelet_volume_stats_used_bytes{namespace="eda-alerts", persistentvolumeclaim="eda-demo-data"}
+              /
+            kubelet_volume_stats_capacity_bytes{namespace="eda-alerts", persistentvolumeclaim="eda-demo-data"}
+              > 50
+          for: 1m
+          labels:
+            severity: warning
+            eda_domain: storage
+            eda_action: cleanup-volume
+          annotations:
+            summary: PVC {{ $labels.persistentvolumeclaim }} is {{ $value | humanize }}% full
+            description: >-
+              {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has been above 50% for
+              more than 1 minute.

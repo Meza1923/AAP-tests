@@ -1,0 +1,10 @@
+---
+# Variables of the "Alertmanager - platform domain" rulebook activation
+# (Rulebook Activation > Variables). This is the approval gate: an alert labelled
+# eda_action=<x> launches remediate-<x> only if <x> is listed here. Review changes like code.
+approved_actions:
+  - rollback-deployment   # scenario 1: EDADemoAppUnavailable
+  - scale-deployment      # scenario 2: EDADemoAppScaledToZero
+
+# Organization of the remediate-* job templates.
+remediation_organization: eda-test

@@ -1,4 +1,6 @@
 ---
+# SUPERSEDED by alertmanager-platform.yml (label-driven routing, see eda-alerts/README.md).
+# Kept only while the current activation still uses it: delete it after switching.
 # Rulebook for the AAP side. Create an EDA project from this repo, and a rulebook activation
 # with this rulebook; attach the Event Stream to the activation (EDA then replaces the webhook
 # source below with it) and a "Red Hat Ansible Automation Platform" credential (needed for

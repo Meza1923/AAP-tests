@@ -1,6 +1,8 @@
-# A demo app you can break and fix on demand, to raise and resolve a real alert:
-#   break: oc -n eda-alerts set env deploy/eda-demo-app FAIL=true    (pod crash-loops)
-#   fix:   oc -n eda-alerts set env deploy/eda-demo-app FAIL=false
+# A demo app you can break on demand, to raise real alerts (platform domain):
+#   scenario 1: oc -n eda-alerts set env deploy/eda-demo-app FAIL=true   (new revision; crash-loops)
+#               EDA rolls it back to the previous revision (fix by hand: oc rollout undo)
+#   scenario 2: oc -n eda-alerts scale deploy/eda-demo-app --replicas=0
+#               EDA scales it back to eda.remediation/replicas (fix by hand: --replicas=1)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,6 +10,11 @@ metadata:
   namespace: eda-alerts
   labels:
     app: eda-demo-app
+    # Opt-in: remediate-* playbooks refuse to act on Deployments without this label.
+    eda.remediation/enabled: "true"
+  annotations:
+    # Scenario 2: the replica count scale-deployment restores after a scale to 0.
+    eda.remediation/replicas: "1"
 spec:
   replicas: 1
   # Recreate: the healthy pod is stopped before the new one starts, so a broken rollout

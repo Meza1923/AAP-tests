@@ -1,0 +1,49 @@
+# Identity of the STORAGE domain's remediation jobs (scenario 3), separate from the platform
+# one (06): least privilege per domain. It can read pods and exec in them (to measure and
+# clean the volume), and read/annotate PVCs (opt-in check, circuit breaker). Nothing else.
+# AAP credential "OpenShift or Kubernetes API Bearer Token" (storage) gets this token:
+#   oc -n eda-alerts get secret eda-remediation-storage-token -o jsonpath='{.data.token}' | base64 -d
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eda-remediation-storage
+  namespace: eda-alerts
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eda-remediation-storage
+  namespace: eda-alerts
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eda-remediation-storage
+  namespace: eda-alerts
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eda-remediation-storage
+subjects:
+  - kind: ServiceAccount
+    name: eda-remediation-storage
+    namespace: eda-alerts
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: eda-remediation-storage-token
+  namespace: eda-alerts
+  annotations:
+    kubernetes.io/service-account.name: eda-remediation-storage
+type: kubernetes.io/service-account-token

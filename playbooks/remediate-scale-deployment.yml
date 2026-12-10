@@ -1,0 +1,102 @@
+---
+# Action "scale-deployment": a Deployment that must not be down was scaled to 0 (by mistake,
+# a bad automation, ...): scale it back to its expected replica count.
+# The expected count comes from the Deployment's annotation eda.remediation/replicas
+# (default 1), capped by max_replicas. Launched by the "remediate-scale-deployment"
+# job template from the platform rulebook, or by hand with -e namespace=<ns> -e deployment=<name>
+#
+# Flow: still at 0? -> guardrails -> scale -> verify -> on any failure: escalate.
+# Job template: same settings and credential as remediate-rollback-deployment.
+- name: Remediate - scale deployment back up
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    namespace: ""
+    deployment: ""
+    guard_kind: Deployment
+    guard_api_version: apps/v1
+    guard_name: "{{ deployment }}"
+    max_attempts: 3
+    attempts_window_seconds: 3600
+    max_replicas: 10
+    verify_timeout_seconds: 180
+  tasks:
+    - name: Remediate with guardrails
+      block:
+        - name: Read the Deployment
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+          register: current
+
+        - name: Stop here if it is no longer scaled to 0 (stale or already fixed alert)
+          when:
+            - current.resources | length == 1
+            - (current.resources[0].spec.replicas | default(1)) > 0
+          block:
+            - name: Nothing to do
+              ansible.builtin.debug:
+                msg: "{{ namespace }}/{{ deployment }} has {{ current.resources[0].spec.replicas }} replica(s): nothing changed."
+
+            - name: End the play
+              ansible.builtin.meta: end_play
+
+        - name: Guardrails
+          ansible.builtin.import_tasks: tasks/remediation-guard.yml
+
+        - name: Work out the expected replica count
+          ansible.builtin.set_fact:
+            target_replicas: >-
+              {{ (guard_object.metadata.annotations | default({}))['eda.remediation/replicas'] | default('1') | int }}
+
+        - name: Check the expected replica count
+          ansible.builtin.assert:
+            that: (target_replicas | int) >= 1 and (target_replicas | int) <= (max_replicas | int)
+            fail_msg: >-
+              eda.remediation/replicas on {{ namespace }}/{{ deployment }} must be between 1 and
+              {{ max_replicas }} (got '{{ target_replicas }}').
+            quiet: true
+
+        - name: Scale back up
+          kubernetes.core.k8s:
+            state: patched
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+            definition:
+              spec:
+                replicas: "{{ target_replicas | int }}"
+
+        - name: Verify that the deployment is available again
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+            wait: true
+            wait_condition:
+              type: Available
+              status: "True"
+            wait_timeout: "{{ verify_timeout_seconds }}"
+          register: verify_result
+
+        - name: Check that all replicas are available
+          ansible.builtin.assert:
+            that: (verify_result.resources[0].status.availableReplicas | default(0)) >= (target_replicas | int)
+            fail_msg: "{{ namespace }}/{{ deployment }} did not reach {{ target_replicas }} available replica(s)."
+            quiet: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              Scaled {{ namespace }}/{{ deployment }} back to {{ target_replicas }} replica(s)
+              (alert: {{ alertname | default('manual run') }}).
+
+      rescue:
+        - name: Escalate
+          ansible.builtin.import_tasks: tasks/escalate.yml

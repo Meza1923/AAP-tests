@@ -1,4 +1,0 @@
----
-# Installed by the controller project sync, in case the execution environment lacks it.
-collections:
-  - name: kubernetes.core

@@ -1,0 +1,54 @@
+---
+# Domain rulebook: storage alerts from Alertmanager (alerts labelled eda_domain=storage).
+# Same pattern as alertmanager-platform.yml, for another team/domain: its own Event Stream,
+# its own activation, its own approved_actions (eda-config/activation-storage-vars.yml) and
+# an AAP credential that can execute only the storage remediate-* job templates.
+# The target of a storage alert is a PVC (label persistentvolumeclaim), not a Deployment.
+- name: Alertmanager - storage domain
+  hosts: all
+  sources:
+    - ansible.eda.webhook:
+        host: 0.0.0.0
+        port: 5000
+  rules:
+    - name: Remediate approved action
+      condition: >-
+        event.payload.status == "firing" and
+        event.payload.commonLabels.eda_action is defined and
+        event.payload.commonLabels.eda_action in vars.approved_actions
+      throttle:
+        once_within: 15 minutes
+        group_by_attributes:
+          - event.payload.groupKey
+      actions:
+        - debug:
+            msg: >-
+              REMEDIATE {{ event.payload.commonLabels.alertname }} with
+              remediate-{{ event.payload.commonLabels.eda_action }}
+              on PVC {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.persistentvolumeclaim | default('-') }}
+        - run_job_template:
+            name: "remediate-{{ event.payload.commonLabels.eda_action }}"
+            organization: "{{ remediation_organization }}"
+            job_args:
+              extra_vars:
+                eda_action: "{{ event.payload.commonLabels.eda_action }}"
+                alertname: "{{ event.payload.commonLabels.alertname }}"
+                namespace: "{{ event.payload.commonLabels.namespace }}"
+                persistentvolumeclaim: "{{ event.payload.commonLabels.persistentvolumeclaim | default('') }}"
+
+    - name: Action not approved
+      condition: event.payload.status == "firing"
+      action:
+        debug:
+          msg: >-
+            NOT APPROVED {{ event.payload.commonLabels.alertname }}:
+            eda_action={{ event.payload.commonLabels.eda_action | default('none') }}
+            is not in approved_actions, nothing launched
+
+    - name: Resolved
+      condition: event.payload.status == "resolved"
+      action:
+        debug:
+          msg: >-
+            RESOLVED {{ event.payload.commonLabels.alertname }}
+            on PVC {{ event.payload.commonLabels.namespace }}/{{ event.payload.commonLabels.persistentvolumeclaim | default('-') }}

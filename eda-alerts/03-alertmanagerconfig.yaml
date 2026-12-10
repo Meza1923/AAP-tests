@@ -1,5 +1,9 @@
-# Routes the alerts of namespace eda-alerts (the operator adds the namespace matcher
-# itself) from the platform Alertmanager to the EDA Event Stream.
+# Routes alerts from the platform Alertmanager to EDA. Only alerts of namespace eda-alerts are
+# seen here (the operator adds the namespace matcher), and of those only the ones tagged for
+# automation: eda_domain picks the domain's Event Stream, eda_action must be set.
+# Everything else goes to the "null" receiver (nothing is sent): notifications and paging stay
+# with the normal Alertmanager routing.
+# Each domain = a child route + receiver + secret (its own Event Stream): platform, storage.
 apiVersion: monitoring.coreos.com/v1beta1
 kind: AlertmanagerConfig
 metadata:
@@ -7,15 +11,41 @@ metadata:
   namespace: eda-alerts
 spec:
   route:
-    receiver: eda-event-stream
+    receiver: "null"
+    # One message per alert per target, so commonLabels always holds the target
+    # (child routes inherit this).
     groupBy:
       - alertname
+      - namespace
+      - deployment
     groupWait: 10s
     groupInterval: 1m
-    # A still-firing alert is sent again every 5 minutes: handy for testing, raise it later.
+    # A still-firing alert is sent again every 5 minutes: handy for testing, raise it in production.
     repeatInterval: 5m
+    routes:
+      # Platform domain (scenarios 1 and 2): target = Deployment.
+      - receiver: eda-platform
+        matchers:
+          - name: eda_domain
+            value: platform
+          - name: eda_action
+            matchType: "=~"
+            value: ".+"
+      # Storage domain (scenario 3): its own Event Stream; target = PVC, so group per PVC.
+      - receiver: eda-storage
+        groupBy:
+          - alertname
+          - namespace
+          - persistentvolumeclaim
+        matchers:
+          - name: eda_domain
+            value: storage
+          - name: eda_action
+            matchType: "=~"
+            value: ".+"
   receivers:
-    - name: eda-event-stream
+    - name: "null"
+    - name: eda-platform
       webhookConfigs:
         - urlSecret:
             name: eda-event-stream
@@ -34,4 +64,20 @@ spec:
               # The AAP route uses the cluster's ingress certificate. If it is not signed by a
               # CA Alertmanager trusts, keep this for the test, or put the CA in a ConfigMap
               # and reference it with  ca: {configMap: {name: ..., key: ca.crt}}  instead.
+              insecureSkipVerify: true
+    - name: eda-storage
+      webhookConfigs:
+        - urlSecret:
+            name: eda-event-stream-storage
+            key: url
+          sendResolved: true
+          httpConfig:
+            basicAuth:
+              username:
+                name: eda-event-stream-storage
+                key: username
+              password:
+                name: eda-event-stream-storage
+                key: password
+            tlsConfig:
               insecureSkipVerify: true

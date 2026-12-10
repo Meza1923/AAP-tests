@@ -1,0 +1,8 @@
+---
+# Variables of the "Alertmanager - storage domain" rulebook activation
+# (Rulebook Activation > Variables). Approval gate for the storage domain.
+approved_actions:
+  - cleanup-volume        # scenario 3: EDADemoVolumeFillingUp
+
+# Organization of the remediate-* job templates.
+remediation_organization: eda-test

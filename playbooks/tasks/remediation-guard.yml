@@ -1,0 +1,74 @@
+---
+# Guardrails shared by every remediate-* playbook. Run them AFTER the playbook's own
+# "is it still broken?" check and BEFORE changing anything.
+# Needs:
+#   namespace                        target namespace
+#   guard_kind, guard_api_version    target type, e.g. Deployment / apps/v1, PersistentVolumeClaim / v1
+#   guard_name                       target name
+#   max_attempts, attempts_window_seconds   circuit breaker
+# Fails (-> escalate) when a guard is not met. Sets guard_object (the target as read).
+
+- name: Check the inputs
+  ansible.builtin.assert:
+    that:
+      - namespace is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+      - guard_name is match('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')
+    fail_msg: "Invalid or missing target: namespace='{{ namespace }}' {{ guard_kind }}='{{ guard_name }}'."
+    quiet: true
+
+- name: Read the target
+  kubernetes.core.k8s_info:
+    api_version: "{{ guard_api_version }}"
+    kind: "{{ guard_kind }}"
+    name: "{{ guard_name }}"
+    namespace: "{{ namespace }}"
+  register: guard_target
+
+- name: Check that the target exists and opted in to automatic remediation
+  ansible.builtin.assert:
+    that:
+      - guard_target.resources | length == 1
+      - (guard_target.resources[0].metadata.labels | default({}))['eda.remediation/enabled'] | default('') == 'true'
+    fail_msg: >-
+      {{ guard_kind }} {{ namespace }}/{{ guard_name }} does not exist or has no label
+      eda.remediation/enabled=true: automatic remediation is not allowed on it.
+    quiet: true
+
+- name: Keep the target
+  ansible.builtin.set_fact:
+    guard_object: "{{ guard_target.resources[0] }}"
+
+- name: Read the remediation history (circuit breaker)
+  ansible.builtin.set_fact:
+    guard_now: "{{ now(utc=true).timestamp() | int }}"
+    guard_history: >-
+      {{ (guard_object.metadata.annotations | default({}))['eda.remediation/attempts']
+         | default('[]') }}
+
+- name: Keep the attempts inside the window
+  ansible.builtin.set_fact:
+    # Ansible may already have turned the JSON string into a list: accept both.
+    guard_recent: >-
+      {{ ((guard_history | from_json) if guard_history is string else guard_history)
+         | map('int') | select('gt', (guard_now | int) - (attempts_window_seconds | int)) | list }}
+
+- name: Stop if this target was remediated too often (the fix does not hold)
+  ansible.builtin.assert:
+    that: guard_recent | length < (max_attempts | int)
+    fail_msg: >-
+      Circuit breaker open: {{ guard_kind }} {{ namespace }}/{{ guard_name }} was remediated
+      {{ guard_recent | length }} times in the last {{ attempts_window_seconds }}s.
+      Not acting again; a human must look at it.
+    quiet: true
+
+- name: Record this attempt on the target (annotation only, no rollout)
+  kubernetes.core.k8s:
+    state: patched
+    api_version: "{{ guard_api_version }}"
+    kind: "{{ guard_kind }}"
+    name: "{{ guard_name }}"
+    namespace: "{{ namespace }}"
+    definition:
+      metadata:
+        annotations:
+          eda.remediation/attempts: "{{ (guard_recent + [guard_now | int]) | to_json }}"

@@ -1,5 +1,5 @@
 # Identity the AAP remediation job uses to fix eda-demo-app: a ServiceAccount that can
-# only read and patch Deployments in eda-alerts, plus a long-lived token for it.
+# only read and patch Deployments (and read ReplicaSets) in eda-alerts, plus a long-lived token for it.
 # Put the token in an AAP credential of type "OpenShift or Kubernetes API Bearer Token":
 #   oc -n eda-alerts get secret eda-remediation-token -o jsonpath='{.data.token}' | base64 -d
 apiVersion: v1
@@ -17,6 +17,10 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "patch"]
+  # rollback-deployment reads the ReplicaSets to find the previous revision.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

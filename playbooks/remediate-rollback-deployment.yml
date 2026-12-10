@@ -1,0 +1,90 @@
+---
+# Action "rollback-deployment": roll a Deployment back to its previous revision.
+# Generic: any alert about a Deployment broken by a bad rollout can use it
+# (eda_action=rollback-deployment). Launched by the "remediate-rollback-deployment"
+# job template from the platform rulebook, or by hand with -e namespace=<ns> -e deployment=<name>
+#
+# Flow: still broken? -> guardrails -> roll back -> verify -> on any failure: escalate.
+#
+# Job template: this playbook, any inventory (runs on localhost), the platform
+# "OpenShift or Kubernetes API Bearer Token" credential (eda-alerts/06-remediation-rbac.yaml),
+# and "Prompt on launch" for Extra variables.
+- name: Remediate - roll back deployment
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    namespace: ""
+    deployment: ""
+    guard_kind: Deployment
+    guard_api_version: apps/v1
+    guard_name: "{{ deployment }}"
+    # Circuit breaker: at most this many remediations of one target per window.
+    max_attempts: 3
+    attempts_window_seconds: 3600
+    verify_timeout_seconds: 180
+  tasks:
+    - name: Remediate with guardrails
+      block:
+        - name: Read the Deployment
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+          register: current
+
+        - name: Stop here if it is already healthy (stale or already fixed alert)
+          when:
+            - current.resources | length == 1
+            - (current.resources[0].spec.replicas | default(1)) > 0
+            - (current.resources[0].status.availableReplicas | default(0)) >= (current.resources[0].spec.replicas | default(1))
+          block:
+            - name: Nothing to do
+              ansible.builtin.debug:
+                msg: "{{ namespace }}/{{ deployment }} is already available: nothing changed."
+
+            - name: End the play
+              ansible.builtin.meta: end_play
+
+        - name: Guardrails
+          ansible.builtin.import_tasks: tasks/remediation-guard.yml
+
+        - name: Roll back to the previous revision
+          kubernetes.core.k8s_rollback:
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+
+        - name: Verify that the deployment is available again
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: "{{ deployment }}"
+            namespace: "{{ namespace }}"
+            wait: true
+            wait_condition:
+              type: Available
+              status: "True"
+            wait_timeout: "{{ verify_timeout_seconds }}"
+          register: verify_result
+
+        - name: Check that all replicas are available
+          ansible.builtin.assert:
+            that: >-
+              (verify_result.resources[0].status.availableReplicas | default(0))
+              >= (verify_result.resources[0].spec.replicas | default(1))
+            fail_msg: "{{ namespace }}/{{ deployment }} is still not fully available after the rollback."
+            quiet: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              Rolled back {{ namespace }}/{{ deployment }}
+              (alert: {{ alertname | default('manual run') }}). Deployment is available.
+
+      rescue:
+        - name: Escalate
+          ansible.builtin.import_tasks: tasks/escalate.yml

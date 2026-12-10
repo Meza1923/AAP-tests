@@ -1,0 +1,25 @@
+---
+# Escalation when a remediation fails or a guardrail stops it. Here it only reports and
+# fails the job (visible as a failed job in AAP). In production, open or update an incident
+# with the details, e.g. with servicenow.itsm.incident:
+#   - name: Open an incident
+#     servicenow.itsm.incident:
+#       state: new
+#       caller: eda
+#       short_description: "EDA could not remediate {{ alertname | default('alert') }} on {{ namespace }}/{{ guard_name }}"
+#       description: "{{ ansible_failed_result.msg | default('') }}"
+#       impact: medium
+#       urgency: medium
+
+- name: Report the failure
+  ansible.builtin.debug:
+    msg:
+      - "ESCALATE: automatic remediation did not complete."
+      - "Action: {{ eda_action | default('manual') }}, alert: {{ alertname | default('manual run') }}"
+      - "Target: {{ guard_kind | default('') }} {{ namespace }}/{{ guard_name | default('?') }}"
+      - "Failed task: {{ ansible_failed_task.name | default('unknown') }}"
+      - "Reason: {{ ansible_failed_result.msg | default('see the task output above') }}"
+
+- name: Fail the job
+  ansible.builtin.fail:
+    msg: "Remediation of {{ guard_kind | default('') }} {{ namespace }}/{{ guard_name | default('?') }} needs a human (see ESCALATE above)."

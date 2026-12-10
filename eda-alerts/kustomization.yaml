@@ -4,7 +4,11 @@ resources:
   - 00-namespace.yaml
   - 01-cluster-monitoring-config.yaml
   - 02-eda-event-stream-secret.yaml
+  - 02-eda-event-stream-storage-secret.yaml
   - 03-alertmanagerconfig.yaml
   - 04-demo-app.yaml
   - 05-prometheusrule.yaml
   - 06-remediation-rbac.yaml
+  - 07-demo-storage.yaml
+  - 08-prometheusrule-storage.yaml
+  - 09-remediation-rbac-storage.yaml

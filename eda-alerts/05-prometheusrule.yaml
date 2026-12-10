@@ -1,4 +1,4 @@
-# Fires when eda-demo-app has fewer available pods than it should (e.g. FAIL=true makes it
+# Scenario 1 - EDADemoAppUnavailable: fires when eda-demo-app has fewer available pods than it should (e.g. FAIL=true makes it
 # crash-loop), and resolves when it is healthy again. Scaling to 0 on purpose does not fire.
 # The kube_deployment_* metrics come from the platform's kube-state-metrics, so this rule is
 # evaluated by Thanos Ruler (no leaf-prometheus label), which can query them for this namespace.
@@ -19,8 +19,28 @@ spec:
           for: 1m
           labels:
             severity: warning
+            # Automation routing: which domain's EDA activation gets it, and which action it
+            # asks for (runs only if the activation's approved_actions lists it).
+            eda_domain: platform
+            eda_action: rollback-deployment
           annotations:
             summary: Deployment {{ $labels.deployment }} has no available pods
             description: >-
               {{ $labels.namespace }}/{{ $labels.deployment }} has fewer available replicas than
               desired for more than 1 minute.
+
+        # Scenario 2: the app was scaled to 0. The app must always run, so 0 replicas is an
+        # incident (EDADemoAppUnavailable does not fire: 0 desired = 0 available).
+        - alert: EDADemoAppScaledToZero
+          expr: |
+            kube_deployment_spec_replicas{namespace="eda-alerts", deployment="eda-demo-app"} == 0
+          for: 1m
+          labels:
+            severity: warning
+            eda_domain: platform
+            eda_action: scale-deployment
+          annotations:
+            summary: Deployment {{ $labels.deployment }} is scaled to 0
+            description: >-
+              {{ $labels.namespace }}/{{ $labels.deployment }} has had 0 desired replicas for more
+              than 1 minute.

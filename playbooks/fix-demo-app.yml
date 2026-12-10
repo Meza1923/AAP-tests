@@ -1,4 +1,6 @@
 ---
+# SUPERSEDED by remediate-rollback-deployment.yml (generic action, see eda-alerts/README.md).
+# Kept only while the "change-deployment-env" job template still uses it: delete it after switching.
 # Remediation for the EDADemoAppUnavailable alert: sets FAIL=false on the demo app and waits
 # until it is available again. Launched by the rulebook (extensions/eda/rulebooks/rulebook.yml)
 # through the "Fix eda-demo-app" job template, which passes namespace and deployment from the alert.

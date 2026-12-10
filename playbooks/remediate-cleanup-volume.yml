@@ -1,0 +1,142 @@
+---
+# Action "cleanup-volume": a PVC is filling up; empty the directory on it that holds
+# disposable data (cache, temp files, old logs). What may be deleted is decided by the PVC
+# owner, not by the alert: the PVC's annotation eda.remediation/cleanup-path names a
+# directory relative to the volume root (e.g. "cache"). No annotation, no cleanup.
+# Launched by the "remediate-cleanup-volume" job template from the storage rulebook, or by
+# hand with -e namespace=<ns> -e persistentvolumeclaim=<name>
+#
+# Flow: find the pod using the PVC -> still above threshold? -> guardrails -> clean up
+#       -> verify -> on any failure: escalate.
+#
+# Job template: this playbook, any inventory, the STORAGE "OpenShift or Kubernetes API Bearer
+# Token" credential (eda-alerts/09-remediation-rbac-storage.yaml: it can exec in pods), and
+# "Prompt on launch" for Extra variables.
+- name: Remediate - clean up volume
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    namespace: ""
+    persistentvolumeclaim: ""
+    guard_kind: PersistentVolumeClaim
+    guard_api_version: v1
+    guard_name: "{{ persistentvolumeclaim }}"
+    max_attempts: 3
+    attempts_window_seconds: 3600
+    # Same threshold as the alert (eda-alerts/08-prometheusrule-storage.yaml).
+    usage_threshold_percent: 50
+  tasks:
+    - name: Remediate with guardrails
+      block:
+        - name: Read the running pods of the namespace
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            namespace: "{{ namespace }}"
+            field_selectors:
+              - status.phase=Running
+          register: pods
+
+        - name: Find the pod volumes backed by the PVC
+          ansible.builtin.set_fact:
+            pvc_users: "{{ pvc_users | default([]) + [{'pod': item.0, 'volume': item.1.name}] }}"
+          loop: "{{ pods.resources | subelements('spec.volumes', skip_missing=True) }}"
+          loop_control:
+            label: "{{ item.0.metadata.name }}/{{ item.1.name }}"
+          when: (item.1.persistentVolumeClaim.claimName | default('')) == persistentvolumeclaim
+
+        - name: Check that a running pod uses the PVC
+          ansible.builtin.assert:
+            that: pvc_users | default([]) | length > 0
+            fail_msg: "No running pod in {{ namespace }} mounts PVC {{ persistentvolumeclaim }}: cannot clean it up."
+            quiet: true
+
+        - name: Find where the volume is mounted
+          ansible.builtin.set_fact:
+            exec_pod: "{{ pvc_users[0].pod.metadata.name }}"
+            exec_container: "{{ item.0.name }}"
+            mount_path: "{{ item.1.mountPath }}"
+          loop: "{{ pvc_users[0].pod.spec.containers | subelements('volumeMounts', skip_missing=True) }}"
+          loop_control:
+            label: "{{ item.0.name }}:{{ item.1.mountPath }}"
+          when: item.1.name == pvc_users[0].volume and mount_path is not defined
+
+        - name: Measure the volume usage
+          kubernetes.core.k8s_exec:
+            namespace: "{{ namespace }}"
+            pod: "{{ exec_pod }}"
+            container: "{{ exec_container }}"
+            command: "df -P {{ mount_path }}"
+          register: df_before
+          changed_when: false
+
+        - name: Keep the usage
+          ansible.builtin.set_fact:
+            usage_before: "{{ df_before.stdout_lines[-1].split()[4] | replace('%', '') | int }}"
+
+        - name: Stop here if usage is already below the threshold (stale or already fixed alert)
+          when: (usage_before | int) < (usage_threshold_percent | int)
+          block:
+            - name: Nothing to do
+              ansible.builtin.debug:
+                msg: "{{ namespace }}/{{ persistentvolumeclaim }} is at {{ usage_before }}%: nothing changed."
+
+            - name: End the play
+              ansible.builtin.meta: end_play
+
+        - name: Guardrails
+          ansible.builtin.import_tasks: tasks/remediation-guard.yml
+
+        - name: Read the allowed cleanup directory from the PVC
+          ansible.builtin.set_fact:
+            cleanup_rel: "{{ (guard_object.metadata.annotations | default({}))['eda.remediation/cleanup-path'] | default('') }}"
+
+        - name: Check the cleanup directory (relative, no "..", not the volume root)
+          ansible.builtin.assert:
+            that: cleanup_rel is match('^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')
+            fail_msg: >-
+              PVC {{ namespace }}/{{ persistentvolumeclaim }} has no valid eda.remediation/cleanup-path
+              annotation ('{{ cleanup_rel }}'): nothing on it may be deleted automatically.
+            quiet: true
+
+        - name: Empty the cleanup directory
+          kubernetes.core.k8s_exec:
+            namespace: "{{ namespace }}"
+            pod: "{{ exec_pod }}"
+            container: "{{ exec_container }}"
+            command: >-
+              sh -c 'cd {{ mount_path }}/{{ cleanup_rel }} || exit 3;
+              rm -rf -- ./* ./.[!.]* 2>/dev/null; exit 0'
+          register: cleanup_result
+          failed_when: (cleanup_result.rc | default(cleanup_result.return_code | default(1))) != 0
+
+        - name: Measure the volume usage again
+          kubernetes.core.k8s_exec:
+            namespace: "{{ namespace }}"
+            pod: "{{ exec_pod }}"
+            container: "{{ exec_container }}"
+            command: "df -P {{ mount_path }}"
+          register: df_after
+          changed_when: false
+
+        - name: Check that usage is below the threshold now
+          ansible.builtin.assert:
+            that: (df_after.stdout_lines[-1].split()[4] | replace('%', '') | int) < (usage_threshold_percent | int)
+            fail_msg: >-
+              {{ namespace }}/{{ persistentvolumeclaim }} is still at
+              {{ df_after.stdout_lines[-1].split()[4] }} after emptying {{ cleanup_rel }}:
+              the space is used by something else.
+            quiet: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              Emptied {{ mount_path }}/{{ cleanup_rel }} on {{ namespace }}/{{ persistentvolumeclaim }}
+              (pod {{ exec_pod }}): {{ usage_before }}% -> {{ df_after.stdout_lines[-1].split()[4] }}
+              (alert: {{ alertname | default('manual run') }}).
+
+      rescue:
+        - name: Escalate
+          ansible.builtin.import_tasks: tasks/escalate.yml
